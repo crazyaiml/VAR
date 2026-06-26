@@ -1,0 +1,16 @@
+.env
+.venv
+secrets/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.log
+*.sqlite
+.DS_Store
+.claude/settings.local.json
+services/ui/dist/

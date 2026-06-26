@@ -1,0 +1,213 @@
+services:
+
+  # ── Infrastructure ────────────────────────────────────────────────
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: var
+      POSTGRES_USER: var
+      POSTGRES_PASSWORD: change_me
+    ports:
+      - "5434:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U var"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes --appendfsync everysec
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  neo4j:
+    image: neo4j:5-community
+    environment:
+      NEO4J_AUTH: neo4j/change_me
+      NEO4J_PLUGINS: '["apoc"]'
+    ports:
+      - "7474:7474"   # browser UI
+      - "7687:7687"   # bolt
+    volumes:
+      - neo4j_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p change_me 'RETURN 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # console
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── VAR Services ─────────────────────────────────────────────────
+
+  orchestrator:
+    build:
+      context: .
+      dockerfile: services/orchestrator/Dockerfile
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      VAR_PUBLIC_API_URL: http://localhost:8000
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    volumes:
+      - ./services/orchestrator/src:/app/src
+    command: uvicorn orchestrator.main:app --host 0.0.0.0 --port 8000 --reload
+
+  dep-graph:
+    build:
+      context: .
+      dockerfile: services/dep-graph/Dockerfile
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      NEO4J_URI: bolt://neo4j:7687
+      GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app.pem
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+      neo4j:    { condition: service_healthy }
+    volumes:
+      - ./services/dep-graph/src:/app/src
+      - ./secrets/github_app.pem:/run/secrets/github_app.pem:ro
+    command: python -m dep_graph.worker
+
+  planner:
+    build:
+      context: .
+      dockerfile: services/planner/Dockerfile
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app.pem
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis:    { condition: service_healthy }
+    volumes:
+      - ./services/planner/src:/app/src
+      - ./secrets/github_app.pem:/run/secrets/github_app.pem:ro
+    command: python -m planner.worker
+
+  fix-agent:
+    build:
+      context: .
+      dockerfile: services/fix-agent/Dockerfile
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app.pem
+    depends_on:
+      redis:    { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    volumes:
+      - ./services/fix-agent/src:/app/src
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./secrets/github_app.pem:/run/secrets/github_app.pem:ro
+    command: python -m fix_agent.worker
+
+  validator:
+    build:
+      context: .
+      dockerfile: services/validator/Dockerfile
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app.pem
+    depends_on:
+      redis:    { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    volumes:
+      - ./services/validator/src:/app/src
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./secrets/github_app.pem:/run/secrets/github_app.pem:ro
+    command: python -m validator.worker
+
+  git-pr:
+    build:
+      context: .
+      dockerfile: services/git-pr/Dockerfile
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      GITHUB_APP_PRIVATE_KEY_PATH: /run/secrets/github_app.pem
+    depends_on:
+      redis:    { condition: service_healthy }
+      postgres: { condition: service_healthy }
+    volumes:
+      - ./services/git-pr/src:/app/src
+      - ./secrets/github_app.pem:/run/secrets/github_app.pem:ro
+    command: python -m git_pr.worker
+
+  vuln-parser:
+    build:
+      context: .
+      dockerfile: services/vuln-parser/Dockerfile
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      ORCHESTRATOR_INTERNAL_URL: http://orchestrator:8000
+    depends_on:
+      redis: { condition: service_healthy }
+      orchestrator: { condition: service_started }
+    volumes:
+      - ./services/vuln-parser/src:/app/src
+    command: python -m vuln_parser.worker
+
+  ui:
+    build:
+      context: services/ui
+      dockerfile: Dockerfile
+    ports:
+      - "3000:80"
+    depends_on:
+      - orchestrator
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
+  neo4j_data:
+  minio_data:
